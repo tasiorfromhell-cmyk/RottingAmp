@@ -6,7 +6,7 @@ class RottingAmp final : public juce::AudioProcessor {
 public:
     using State = juce::AudioProcessorValueTreeState;
     inline static constexpr const char* ids[] = {
-        "input","low","mid","hi","presence","resonance","output","on","off","amp","cab"
+        "input","low","mid","hi","presence","resonance","output","on","off","amp","cab","gain"
     };
     RottingAmp();
     const juce::String getName() const override { return "RottingAmp"; }

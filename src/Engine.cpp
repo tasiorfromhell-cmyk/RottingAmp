@@ -25,6 +25,26 @@ static_assert(std::size(profile::drive0) == preTaps * stages + 6);
 static_assert(std::size(profile::on0) == micTaps);
 float dbGain(float db) noexcept { return db <= -60 ? 0.f : std::pow(10.f, db / 20.f); }
 
+// The session identifies one drive setting. Move the three operating points
+// independently of the input trim. Most of the range is in the middle stage.
+struct Drive {
+    float stage[stages] {1,1,1};
+    float trim[3] {1,1,1};
+};
+Drive driveAt(float t) noexcept {
+    if (t == 0.f) return {}; // exact unity at 5.0
+    Drive d;
+    constexpr float below[] {8.f,16.f,12.f}, above[] {3.f,9.f,4.f};
+    for (int i=0; i<stages; ++i)
+        d.stage[i]=dbGain(t*(t<0 ? below[i] : above[i]));
+    // Fixed partial compensation, based on RMS changes on the reference DIs.
+    // No envelope follower, so the player's dynamics still get through.
+    constexpr float lift[] {10.f,4.f,4.5f}, cut[] {2.35f,1.1f,2.3f};
+    for (int i=0; i<3; ++i)
+        d.trim[i]=dbGain(t<0 ? lift[i]*t*t-t : -cut[i]*t);
+    return d;
+}
+
 // The duplicated history makes every dot product contiguous, even on wrap.
 // Direct convolution has no block-size restrictions or added block delay.
 template<int N> struct History {
@@ -60,15 +80,16 @@ struct Path {
     History<micTaps> mic;
     double dc = 0;
     float tick(float x, const Model& model, const float* offset, float on, float off,
-               float cabMix) noexcept {
+               float cabMix, const Drive& drive, int modelIndex) noexcept {
         x *= 10.f;
         const auto* coeff = model.drive;
         const auto* bias = coeff + stages * preTaps;
         for (int i = 0; i < stages; ++i) {
             pre[i].push(x);
-            const float u = pre[i].dot(coeff + i*preTaps);
+            const float u = pre[i].dot(coeff + i*preTaps) * drive.stage[i];
             x = std::tanh(u + bias[i]) - offset[i] + bias[stages+i] * u;
         }
+        x *= drive.trim[modelIndex];
         // Keep both histories warm. The original FIR suppresses the DC from the
         // asymmetric stages. Provide separate DC rejection on the direct path.
         const double ac = double(x) - dc;
@@ -177,7 +198,8 @@ struct Engine::Impl {
     double rate = internalRate, ratio = 1;
     int delay = 0, control = 0;
     int64_t hostIndex = 0, internalIndex = 0;
-    Ramp input, output, on, off, cabinet, mix[3], tone[5];
+    Ramp input, output, on, off, cabinet, mix[3], tone[5], gainPosition;
+    std::array<Drive, 101> driveTable;
     Biquad eq[5];
     float offsets[3][3] {};
     bool first = true;
@@ -191,6 +213,8 @@ struct Engine::Impl {
         input.set(dbGain(s.input), n); output.set(dbGain(s.output), n);
         on.set(dbGain(s.on),n); off.set(dbGain(s.off),n);
         cabinet.set(s.cabinet ? 1.f : 0.f, first ? 0 : cabFadeSamples);
+        const float knob = std::isfinite(s.gain) ? std::clamp(s.gain,0.f,10.f) : 5.f;
+        gainPosition.set(knob*10.f, first ? 0 : 882); // 20 ms at internalRate
         for (int i=0; i<5; ++i) tone[i].set(s.eq[size_t(i)],first ? 0 : std::max(1,n/16));
         for (int i=0; i<3; ++i) {
             if (i == s.amp && mix[i].value == 0 && !first) {
@@ -210,7 +234,20 @@ struct Engine::Impl {
         eq[3].design(rate, 4600, .78, 1, tone[3].next());
         eq[4].design(rate, 105, 1.18, 0, tone[4].next());
     }
+    Drive nextDrive() noexcept {
+        const float pos=std::clamp(gainPosition.next(),0.f,100.f);
+        const size_t idx=size_t(pos);
+        const float f=pos-float(idx);
+        const auto& a=driveTable[idx];
+        if (f==0.f || idx+1==driveTable.size()) return a;
+        const auto& b=driveTable[idx+1];
+        Drive out;
+        for (int i=0; i<stages; ++i) out.stage[i]=a.stage[i]+f*(b.stage[i]-a.stage[i]);
+        for (int i=0; i<3; ++i) out.trim[i]=a.trim[i]+f*(b.trim[i]-a.trim[i]);
+        return out;
+    }
     void compute(float* frame,int channels) noexcept {
+        const auto drive=nextDrive();
         const float cabMix = cabinet.next();
         float amount[3];
         for (int i=0; i<3; ++i) amount[i] = mix[i].next();
@@ -219,7 +256,7 @@ struct Engine::Impl {
             for (int i=0; i<3; ++i)
                 if (amount[i] > 0)
                     sum += amount[i] * ch[c].path[i].tick(frame[c], models[i], offsets[i],
-                                                          on.value, off.value, cabMix);
+                                                          on.value, off.value, cabMix, drive, i);
             frame[c] = sum;
         }
     }
@@ -277,6 +314,8 @@ int Engine::prepare(double rate) {
         e.outputSinc.init(1./e.ratio);
         e.delay = int(std::ceil(e.inputSinc.half + e.outputSinc.half*e.ratio));
     }
+    for (size_t i=0; i<e.driveTable.size(); ++i)
+        e.driveTable[i]=driveAt((float(i)-50.f)/50.f);
     for (int i=0; i<3; ++i)
         for (int j=0; j<3; ++j)
             e.offsets[i][j] = std::tanh(models[i].drive[stages*preTaps+j]);

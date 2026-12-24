@@ -27,6 +27,10 @@ RottingAmp::State::ParameterLayout RottingAmp::layout() {
     }
     // Append only, keeping all 0.1.0 IDs and host parameter indices intact.
     result.add(std::make_unique<AudioParameterBool>(ParameterID{"cab",2},"Cabinet",true));
+    result.add(std::make_unique<AudioParameterFloat>(ParameterID{"gain",3},"Gain",
+        NormalisableRange<float>(0.f,10.f,.1f),5.f,AudioParameterFloatAttributes()
+            .withStringFromValueFunction([](float v,int) { return String(v,1); })
+            .withValueFromStringFunction([](String v) { return v.replaceCharacter(',','.').getFloatValue(); })));
     return result;
 }
 
@@ -56,6 +60,7 @@ void RottingAmp::processBlock(juce::AudioBuffer<float>& block, juce::MidiBuffer&
     s.amp=model(); s.input=raw[0]->load(); s.output=raw[6]->load();
     s.on=raw[7]->load(); s.off=raw[8]->load();
     s.cabinet=cabinetEnabled();
+    s.gain=raw[11]->load();
     for (size_t i=0; i<5; ++i) s.eq[i] = raw[i+1]->load();
     const auto meters = engine.process(block.getArrayOfWritePointers(),block.getNumChannels(),
                                        block.getNumSamples(),s);
@@ -90,6 +95,8 @@ void RottingAmp::setStateInformation(const void* data,int bytes) {
     // Old sessions always used the cabinet, even when recalled into a bypassed instance.
     if (!incoming.getChildWithProperty("id","cab").isValid())
         incoming.appendChild(juce::ValueTree("PARAM", {{"id","cab"},{"value",1.f}}), nullptr);
+    if (!incoming.getChildWithProperty("id","gain").isValid())
+        incoming.appendChild(juce::ValueTree("PARAM", {{"id","gain"},{"value",5.f}}), nullptr);
     state.replaceState(incoming);
 }
 juce::AudioProcessorEditor* RottingAmp::createEditor() { return new Panel(*this); }

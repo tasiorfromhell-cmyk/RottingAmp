@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(RottingAmp VERSION 0.2.0 LANGUAGES C CXX)
+project(RottingAmp VERSION 0.3.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(JUCE_SOURCE "" CACHE PATH "Path to a local JUCE 8.0.6 checkout")
@@ -21,6 +21,14 @@ juce_add_plugin(RottingAmp
   IS_SYNTH FALSE NEEDS_MIDI_INPUT FALSE NEEDS_MIDI_OUTPUT FALSE IS_MIDI_EFFECT FALSE
   COPY_PLUGIN_AFTER_BUILD FALSE FORMATS VST3 VST3_CATEGORIES Fx Distortion)
 target_sources(RottingAmp PRIVATE src/Engine.cpp src/Processor.cpp src/Panel.cpp)
+set(ROT_BANNER "" CACHE FILEPATH "Optional studio banner PNG, embedded at build time")
+if(ROT_BANNER)
+  configure_file("${ROT_BANNER}" "${CMAKE_CURRENT_BINARY_DIR}/Studio.png" COPYONLY)
+  juce_add_binary_data(StudioArt HEADER_NAME StudioArt.h NAMESPACE StudioArt
+    SOURCES "${CMAKE_CURRENT_BINARY_DIR}/Studio.png")
+  target_link_libraries(RottingAmp PRIVATE StudioArt)
+  target_compile_definitions(RottingAmp PRIVATE ROT_HAS_BANNER=1)
+endif()
 target_compile_definitions(RottingAmp PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
   JUCE_VST3_CAN_REPLACE_VST2=0
   JUCE_REPORT_APP_USAGE=0 JUCE_USE_FLAC=0 JUCE_USE_OGGVORBIS=0)

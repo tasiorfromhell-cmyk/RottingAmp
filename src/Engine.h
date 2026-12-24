@@ -8,6 +8,7 @@ struct Settings {
     float input = 0, output = 0, on = 0, off = 0;
     std::array<float, 5> eq {}; // LOW, MID, HI, PRESENCE, RESONANCE (DEPTH)
     bool cabinet = true;
+    float gain = 5.f; // Session setting, 0 to 10
 };
 
 struct Peaks { float input = 0, output = 0; };

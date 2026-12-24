@@ -23,8 +23,8 @@ private:
     RottingAmp& processor;
     Skin skin;
     juce::Image surface;
-    juce::Slider dials[9];
-    std::unique_ptr<RottingAmp::State::SliderAttachment> links[9];
+    juce::Slider dials[10];
+    std::unique_ptr<RottingAmp::State::SliderAttachment> links[10];
     juce::TextButton selectors[3], recallButton, cabinetButton;
     std::unique_ptr<RottingAmp::State::ButtonAttachment> cabinetLink;
     juce::TooltipWindow help { this, 700 };

@@ -16,14 +16,15 @@ int main(int argc, char** argv) {
     try {
         rot::Engine engine;
         rot::Settings s;
-        if (argc == 7 || argc == 8) {
+        if (argc >= 7 && argc <= 9) {
             // Render an existing 32-bit mono PCM stream. Format is little-endian float.
             std::ifstream src(argv[1], std::ios::binary);
             std::ofstream dst(argv[2], std::ios::binary);
             check(src.good() && dst.good(), "Cannot open input or output");
             s.amp = std::stoi(argv[3]);
             s.on = std::stof(argv[4]); s.off = std::stof(argv[5]);
-            if (argc==8) s.cabinet=std::stoi(argv[7])!=0;
+            if (argc>=8) s.cabinet=std::stoi(argv[7])!=0;
+            if (argc==9) s.gain=std::stof(argv[8]);
             auto rate = std::stod(argv[6]);
             auto latency = engine.prepare(rate);
             auto t = std::chrono::steady_clock::now();
@@ -78,6 +79,23 @@ int main(int argc, char** argv) {
                 s.eq[2]=6.f;
                 check(pre!=render(128,0,0,false),"EQ disabled by cabinet bypass");
                 s.eq[2]=0.f;
+                for (bool cab : {false,true}) {
+                    s.gain=0.f;
+                    auto low=render(128,0,0,cab);
+                    s.gain=10.f;
+                    auto high=render(512,0,0,cab);
+                    check(high==render(23,0,0,cab),"Gain depends on block length");
+                    s.gain=5.f;
+                    const auto& original=cab ? c:pre;
+                    check(original==render(131,0,0,cab),"Neutral gain mismatch");
+                    check(original!=low && original!=high && low!=high,"Gain is inactive");
+                    // A change in level alone must not pass for a change in saturation.
+                    double ab=0., aa=0., bb=0.;
+                    for (size_t j=0; j<low.size(); ++j) {
+                        aa+=low[j]*low[j]; bb+=high[j]*high[j]; ab+=low[j]*high[j];
+                    }
+                    check(ab*ab < .999999*aa*bb,"Gain is a simple volume control");
+                }
                 if (rate==44100.) {
                     // Switch during a sustained test step. Compare both ends of each ramp
                     // to independent always-on and always-off paths, including their histories.

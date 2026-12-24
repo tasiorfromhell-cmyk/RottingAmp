@@ -21,7 +21,9 @@ int main(int argc,char** argv) {
     try {
         ScopedJuceInitialiser_GUI gui;
         RottingAmp p;
-        require(p.getParameters().size()==11 && p.cabinetEnabled(),"Cabinet must default to ON");
+        require(p.getParameters().size()==12 && p.cabinetEnabled(),"Cabinet must default to ON");
+        auto gain=[&]() { return p.state.getRawParameterValue("gain")->load(); };
+        require(p.state.getParameter("gain")->getParameterIndex()==11 && gain()==5.f,"Gain default or index");
         require(p.state.getParameter("cab")->getParameterIndex()==10,"Cabinet must be appended");
         require(p.getTotalNumInputChannels()==2,"Stereo default");
         for (auto rate : {44100.,48000.,96000.}) {
@@ -31,6 +33,7 @@ int main(int argc,char** argv) {
             for (int j=0;j<90;++j) {
                 if (j%10==0) p.select((j/10)%3);
                 set(p,"cab",float((j/6)%2));
+                set(p,"gain",float((j*7)%11));
                 for (int k=1; k<=5; ++k)
                     set(p,RottingAmp::ids[k],(j%3-1)*9.f);
                 data.clear(); data.setSample(0,j%128,.12f);
@@ -53,23 +56,30 @@ int main(int argc,char** argv) {
         require(std::abs(p.state.getRawParameterValue("presence")->load()-3.f)<.05f,"EQ recall");
         auto legacy=p.state.copyState();
         legacy.removeChild(legacy.getChildWithProperty("id","cab"),nullptr);
+        legacy.removeChild(legacy.getChildWithProperty("id","gain"),nullptr);
         MemoryBlock oldState;
         AudioProcessor::copyXmlToBinary(*legacy.createXml(),oldState);
         set(p,"cab",0.f);
+        set(p,"gain",8.5f);
         MemoryBlock directState;
         p.getStateInformation(directState);
         p.setStateInformation(oldState.getData(),int(oldState.getSize()));
-        require(p.cabinetEnabled() && p.model()==1,"0.1.0 state should enable the cab");
+        require(p.cabinetEnabled() && p.model()==1 && gain()==5.f,"Old session was not recalled");
         p.setStateInformation(directState.getData(),int(directState.getSize()));
-        require(!p.cabinetEnabled(),"Cabinet bypass was not restored");
+        require(!p.cabinetEnabled() && gain()==8.5f,"Cabinet or gain was not restored");
         require(std::abs(p.state.getRawParameterValue("on")->load()+11.3f)<.05f,"Lost mic level");
         p.recall();
-        require(p.model()==1 && p.cabinetEnabled(),"Session should restore cab but keep amp");
+        require(p.model()==1 && p.cabinetEnabled() && gain()==5.f,"Session should restore cab and gain but keep amp");
         for (int i=0; i<9; ++i)
             require(std::abs(p.state.getRawParameterValue(RottingAmp::ids[i])->load())<.001f,"Wrong neutral");
         std::unique_ptr<AudioProcessorEditor> editor(p.createEditor());
         auto* panel=dynamic_cast<Panel*>(editor.get());
         require(panel!=nullptr,"Editor failed");
+        auto* knob=dynamic_cast<Slider*>(panel->findChildWithID("gain"));
+        require(knob && knob->getDoubleClickReturnValue()==5. && knob->getValue()==5.,"Gain knob reset");
+        knob->setValue(7.5,sendNotificationSync);
+        require(gain()==7.5f && p.state.getRawParameterValue("input")->load()==0.f,"Gain vs DI trim");
+        p.recall();
         for (int i=0;i<3;++i) {
             p.select(i); panel->syncModel();
             auto* slider=panel->findChildWithID("off");
@@ -78,11 +88,15 @@ int main(int argc,char** argv) {
             require(slider && slider->isEnabled()==(i!=2),"OFF should be inactive on bass only");
             require(cab && cab->getToggleState() && on && on->isEnabled(),"Missing controls");
             if (argc>1) snapshot(*panel,File::getCurrentWorkingDirectory().getChildFile(argv[1]),i);
+            set(p,"gain",7.5f);
+            require(knob->getValue()==7.5,"Gain automation did not move the knob");
             cab->setToggleState(false,sendNotificationSync);
             panel->syncModel();
             require(!p.cabinetEnabled() && !on->isVisible() && !slider->isVisible(),"Cab button routing");
             if (argc>1) snapshot(*panel,File::getCurrentWorkingDirectory().getChildFile(argv[1]),3+i);
             p.select((i+1)%3); panel->syncModel();
+            require(gain()==7.5f && knob->isVisible(),"Gain changed with amp or cabinet");
+            set(p,"gain",5.f);
             require(!p.cabinetEnabled() && !on->isEnabled(),"Cab state changed with amplifier");
             set(p,"cab",1.f); panel->syncModel();
             require(cab->getToggleState() && on->isVisible() && slider->isVisible(),"Cab automation");

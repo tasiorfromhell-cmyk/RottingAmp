@@ -1,4 +1,4 @@
-# RottingAmp 0.2.0
+# RottingAmp 0.3.0
 
 Wtyczka VST3 do nagrań DI gitary i basu. Każdy z trzech modeli odwzorowuje konkretną konfigurację z sesji, od przesteru Metal Muff przez czysty kanał wzmacniacza po kolumnę DL 212 z głośnikami G75 i mikrofony SM57.
 
@@ -7,6 +7,16 @@ Wtyczka VST3 do nagrań DI gitary i basu. Każdy z trzech modeli odwzorowuje kon
 | EVH 5150 | EVH 5150 Classic | Fredman, SM57 ON 0° oraz OFF 55° |
 | Blackstar | Blackstar | Fredman, SM57 ON 0° oraz OFF 55° |
 | Bass 5150 | EVH 5150 Classic, gitara basowa | Jeden SM57 na wprost, na styku kopułki i membrany |
+
+## Regulacja przesteru
+
+Czerwone pokrętło **GAIN** działa na wszystkich trzech modelach, również przy **CAB OFF**. Zacznij od **5,0** (godz. 12). To ustawienie zachowuje brzmienie wtyczki 0.2.0. Obrót w lewo zmniejsza nasycenie, a obrót w prawo je zwiększa. Dwuklik przywraca 5,0 bez zmiany innych ustawień.
+
+- **INPUT** dopasowuje poziom DI na wejściu. Przy tych samych plikach z sesji zostaw 0 dB.
+- **GAIN** w zakresie 0–10 zmienia wysterowanie trzech stopni przesteru. Zmiany są wygładzane przez 20 ms. Dla każdego modelu dobrano osobną, częściową kompensację poziomu. Pozycja 0 oznacza najmniejszy przester, nadal słychać cały tor.
+- **OUTPUT** pozwala wyrównać głośność po ustawieniu przesteru.
+
+Nagrania dokumentują jedno ustawienie sprzętu. Przebieg regulacji po obu stronach 5,0 jest przybliżeniem. Przy 5,0 uzyskano identyczne próbki jak w 0.2.0 na fragmentach DI z 57–63 s dla wszystkich trzech modeli, przy CAB ON i OFF, z częstotliwościami 44,1, 48 i 96 kHz.
 
 ## Przełącznik CAB i zewnętrzne impulsy IR
 
@@ -18,9 +28,11 @@ Przycisk **CAB** znajduje się obok **Session**. Działa na gitarach i basie. Mo
 
 Nagrania zawierały DI i ścieżki mikrofonowe. Sygnał w CAB OFF pochodzi z trzeciego stopnia nieliniowego modelu, przed filtrem FIR. Usuwamy składową stałą filtrem 15 Hz i stosujemy stałą korektę poziomu dla każdego modelu. Jest to przybliżenie sygnału sprzed kolumny. Część liniowej charakterystyki wzmacniacza mogła zostać ujęta w pomijanym filtrze. Bez zewnętrznego IR można usłyszeć znacznie więcej góry.
 
-## Aktualizacja z 0.1.0
+## Aktualizacja z 0.1.0 lub 0.2.0
 
-Zapisz projekt i zamknij DAW. Zastąp poprzedni folder `RottingAmp.vst3` nowym w tym samym katalogu. Kopię starej wersji trzymaj poza ścieżkami skanowanymi przez DAW. Obie wersje mają ten sam identyfikator VST3. Po uruchomieniu REAPER-a wykonaj ponowne skanowanie VST. Widoczny przycisk **CAB ON** potwierdza wczytanie nowej wersji.
+Zapisz projekt i zamknij DAW. Zastąp poprzedni folder `RottingAmp.vst3` nowym w tym samym katalogu. Kopię starej wersji trzymaj poza ścieżkami skanowanymi przez DAW. Po uruchomieniu REAPER-a wykonaj ponowne skanowanie VST. W nowej wersji między **INPUT** i **LOW** pojawi się **GAIN**.
+
+Zachowano identyfikator VST3 i kolejność dotychczasowych parametrów automatyzacji. Starsze projekty otwierają się z GAIN na 5,0. Wersja 0.3.0 odczytuje stan CAB z 0.2.0 i włącza kolumnę przy wczytywaniu projektu z 0.1.0.
 
 ## Pierwsze uruchomienie w REAPER-ze
 
@@ -67,7 +79,9 @@ ctest --test-dir build -C Release --output-on-failure
 
 Wynik znajduje się w `build/RottingAmp_artefacts/Release/VST3/RottingAmp.vst3`. Test `check_signal` sprawdza tor DSP, niezależność kanałów i sumowanie mikrofonów przy różnych buforach i częstotliwościach. `check_amp` sprawdza panel, parametry, stan i automatyzację.
 
-Opcja `-DROT_HOST=ON` dodaje osobny program testowy. Załaduj gotowy VST3 i podaj mono 32-bit float little-endian bez nagłówka. Po ścieżkach podaj indeks modelu (0, 1 lub 2), częstotliwość próbkowania i bufor. Opcjonalny argument na końcu wymusza stan CAB (0 wyłącza, 1 włącza).
+Domyślnie panel wyświetla prosty emblemat. Aby osadzić własny baner PNG z logo na środku (proporcje 16∶9), dodaj do konfiguracji CMake `-DROT_BANNER="D:/sciezka/Studio.png"`. Gotowa wtyczka nie potrzebuje zewnętrznego pliku graficznego. Grafika studia pozostaje poza repozytorium.
+
+Opcja `-DROT_HOST=ON` dodaje osobny program testowy. Załaduj gotowy VST3 i podaj mono 32-bit float little-endian bez nagłówka. Po ścieżkach podaj indeks modelu (0, 1 lub 2), częstotliwość próbkowania i bufor. Opcjonalnie dopisz stan CAB (0 wyłącza, 1 włącza), a po nim wartość GAIN (0–10, np. `7.5`).
 
 ```powershell
 cmake -S . -B build -DROT_HOST=ON
@@ -75,7 +89,7 @@ cmake --build build --config Release --target check_vst3
 build/check_vst3_artefacts/Release/check_vst3.exe build/RottingAmp_artefacts/Release/VST3/RottingAmp.vst3 input.f32 output.f32 0 44100 128
 ```
 
-Żeby sprawdzić odczyt stanu starszej wersji, uruchom `check_vst3.exe --upgrade <stary-pakiet.vst3> <nowy-pakiet.vst3>`. Program zapisze ustawienia w 0.1.0, załaduje je w 0.2.0 i sprawdzi także zapis i odczyt CAB OFF.
+Żeby sprawdzić odczyt stanu starszej wersji, uruchom `check_vst3.exe --upgrade <stary-pakiet.vst3> <nowy-pakiet.vst3>`. Program zapisze ustawienia w 0.1.0 lub 0.2.0, załaduje je w 0.3.0 i sprawdzi także zapis i odczyt CAB OFF oraz GAIN.
 
 ## Ponowne dopasowanie modeli
 
