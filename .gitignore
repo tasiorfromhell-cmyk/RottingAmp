@@ -1,0 +1,14 @@
+build*/
+out/
+.vs/
+*.user
+*.wav
+*.WAV
+*.rpp
+*.RPP
+*.raw
+*.f32
+*.npz
+*.reapeaks
+*.png
+__pycache__/
