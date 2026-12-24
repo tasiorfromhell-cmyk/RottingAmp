@@ -1,0 +1,275 @@
+#include "Engine.h"
+#include "Profiles.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <vector>
+#if defined(__SSE2__) || defined(_M_X64)
+ #include <emmintrin.h>
+#endif
+
+namespace rot {
+namespace {
+constexpr int stages = 3, preTaps = 512, micTaps = 2048;
+constexpr double internalRate = 44100.0, pi = 3.14159265358979323846;
+struct Model { const float *drive, *on, *off; };
+constexpr Model models[] = {
+    {profile::drive0, profile::on0, profile::off0},
+    {profile::drive1, profile::on1, profile::off1},
+    {profile::drive2, profile::on2, nullptr}
+};
+static_assert(std::size(profile::drive0) == preTaps * stages + 6);
+static_assert(std::size(profile::on0) == micTaps);
+float dbGain(float db) noexcept { return db <= -60 ? 0.f : std::pow(10.f, db / 20.f); }
+
+// The duplicated history makes every dot product contiguous, even on wrap.
+// Direct convolution has no block-size restrictions or added block delay.
+template<int N> struct History {
+    int at = 0;
+    alignas(16) std::array<float, 2 * N> data {};
+    void push(float v) noexcept {
+        at = (at + N - 1) & (N - 1);
+        data[at] = data[at + N] = v;
+    }
+    float dot(const float* h) const noexcept {
+        const auto* x = data.data() + at;
+       #if defined(__SSE2__) || defined(_M_X64)
+        auto a = _mm_setzero_ps(), b = a, c = a, d = a;
+        for (int j = 0; j < N; j += 16) {
+            a = _mm_add_ps(a, _mm_mul_ps(_mm_loadu_ps(x+j),    _mm_loadu_ps(h+j)));
+            b = _mm_add_ps(b, _mm_mul_ps(_mm_loadu_ps(x+j+4),  _mm_loadu_ps(h+j+4)));
+            c = _mm_add_ps(c, _mm_mul_ps(_mm_loadu_ps(x+j+8),  _mm_loadu_ps(h+j+8)));
+            d = _mm_add_ps(d, _mm_mul_ps(_mm_loadu_ps(x+j+12), _mm_loadu_ps(h+j+12)));
+        }
+        auto sum = _mm_add_ps(_mm_add_ps(a, b), _mm_add_ps(c, d));
+        sum = _mm_add_ps(sum, _mm_movehl_ps(sum, sum));
+        return _mm_cvtss_f32(_mm_add_ss(sum, _mm_shuffle_ps(sum,sum,0x55)));
+       #else
+        float s = 0.f;
+        for (int j = 0; j < N; ++j) s += x[j]*h[j];
+        return s;
+       #endif
+    }
+};
+
+struct Path {
+    History<preTaps> pre[stages];
+    History<micTaps> mic;
+    float tick(float x, const Model& model, const float* offset, float on, float off) noexcept {
+        x *= 10.f;
+        const auto* coeff = model.drive;
+        const auto* bias = coeff + stages * preTaps;
+        for (int i = 0; i < stages; ++i) {
+            pre[i].push(x);
+            const float u = pre[i].dot(coeff + i*preTaps);
+            x = std::tanh(u + bias[i]) - offset[i] + bias[stages+i] * u;
+        }
+        mic.push(x);
+        float y = on > 0 ? mic.dot(model.on) * on : 0;
+        if (model.off != nullptr && off > 0) y += mic.dot(model.off) * off;
+        return y;
+    }
+};
+
+struct Ramp {
+    float value = 0, goal = 0, delta = 0;
+    int left = 0;
+    void set(float v, int n) noexcept {
+        if (n == 0) { goal = value = v; left = 0; }
+        else if (v != goal) { goal = v; left = n; delta = (v - value) / n; }
+    }
+    float next() noexcept {
+        if (left > 0) value = (--left == 0) ? goal : value + delta;
+        return value;
+    }
+};
+
+// Fixed-rate processing keeps both drive dynamics and mic timing at capture rate.
+// A symmetric, Blackman-windowed sinc bank covers fractional input timestamps.
+struct Delay {
+    static constexpr int size = 1024;
+    std::array<float, size> values {};
+    float& operator[](int64_t n) noexcept { return values[static_cast<size_t>(n) & (size-1)]; }
+};
+struct Sinc {
+    static constexpr int phases = 1024;
+    int half = 0;
+    std::vector<float> bank;
+    void init(double ratio) {
+        half = std::min(480, int(std::ceil(16.0 * std::max(1.0, ratio))));
+        bank.resize((phases+1) * 2 * half);
+        const double cut = .955 / std::max(1.0, ratio);
+        for (int p = 0; p <= phases; ++p) {
+            auto* weights = bank.data() + p * 2 * half;
+            double sum = 0;
+            for (int j = 0; j < 2*half; ++j) {
+                double d = j - half + 1 - double(p) / phases;
+                double a = pi * d / half;
+                double w = .42 + .5*std::cos(a) + .08*std::cos(2*a);
+                double s = std::abs(d) < 1.e-10 ? cut : std::sin(pi*cut*d)/(pi*d);
+                weights[j] = float(w*s);
+                sum += w*s;
+            }
+            for (int j=0; j<2*half; ++j) weights[j] /= float(sum);
+        }
+    }
+    float get(Delay& delay, double t) const noexcept {
+        auto k = int64_t(std::floor(t));
+        const int phase = int((t - double(k)) * phases + .5);
+        const auto* weights = bank.data() + phase * 2*half;
+        float sum = 0.f;
+        for (int j=0; j<2*half; ++j) sum += weights[j] * delay[k-half+1+j];
+        return sum;
+    }
+};
+
+struct Biquad {
+    double b0=1,b1=0,b2=0,a1=0,a2=0;
+    void design(double rate, double freq, double q, int kind, float db) noexcept {
+        if (std::abs(db) < 1.e-5) { *this = {}; return; }
+        const double a = std::pow(10.,db/40.), w = 2*pi*std::min(freq,rate*.44)/rate;
+        const double c = std::cos(w), alpha = std::sin(w)/(2*q);
+        if (kind == 0) {
+            const double n = 1/(1+alpha/a);
+            b0 = (1+alpha*a)*n; b1 = a1 = -2*c*n;
+            b2 = (1-alpha*a)*n; a2 = (1-alpha/a)*n;
+        } else {
+            const double s = 2*std::sqrt(a)*alpha, plus = a+1, minus = a-1;
+            const double n = 1/(plus-kind*minus*c+s);
+            b0 = a*(plus+kind*minus*c+s)*n;
+            b1 = -2*a*(kind*minus+plus*c)*n;
+            b2 = a*(plus+kind*minus*c-s)*n;
+            a1 = 2*(kind*minus-plus*c)*n;
+            a2 = (plus-kind*minus*c-s)*n;
+        }
+    }
+};
+struct Memory {
+    double x1=0,x2=0,y1=0,y2=0;
+    float tick(float x,const Biquad& k) noexcept {
+        double y=k.b0*x+k.b1*x1+k.b2*x2-k.a1*y1-k.a2*y2;
+        x2=x1; x1=x; y2=y1; y1=y;
+        return float(y);
+    }
+};
+struct Channel {
+    Path path[3];
+    Memory filter[5];
+    Delay input,output;
+};
+} // namespace
+
+struct Engine::Impl {
+    Channel ch[2];
+    Sinc inputSinc, outputSinc;
+    double rate = internalRate, ratio = 1;
+    int delay = 0, control = 0;
+    int64_t hostIndex = 0, internalIndex = 0;
+    Ramp input, output, on, off, mix[3], tone[5];
+    Biquad eq[5];
+    float offsets[3][3] {};
+    bool first = true;
+    void clear() noexcept {
+        for (auto& c: ch) c = {};
+        hostIndex = internalIndex = control = 0;
+        first = true;
+    }
+    void configure(const Settings& s) noexcept {
+        int n = first ? 0 : int(rate*.016);
+        input.set(dbGain(s.input), n); output.set(dbGain(s.output), n);
+        on.set(dbGain(s.on),n); off.set(dbGain(s.off),n);
+        for (int i=0; i<5; ++i) tone[i].set(s.eq[size_t(i)],first ? 0 : std::max(1,n/16));
+        for (int i=0; i<3; ++i) {
+            if (i == s.amp && mix[i].value == 0 && !first) {
+                for (auto& c: ch) c.path[i] = {};
+            }
+            mix[i].set(i == s.amp ? 1.f : 0.f, first ? 0 : 1323);
+        }
+        first = false;
+    }
+    void updateTone() noexcept {
+        bool update = (hostIndex == 0);
+        for (auto& r : tone) update |= r.left > 0;
+        if (!update) return;
+        eq[0].design(rate, 180, .7071, -1, tone[0].next());
+        eq[1].design(rate, 720, .83, 0, tone[1].next());
+        eq[2].design(rate, 2350, .7071, 1, tone[2].next());
+        eq[3].design(rate, 4600, .78, 1, tone[3].next());
+        eq[4].design(rate, 105, 1.18, 0, tone[4].next());
+    }
+    void compute(float* frame,int channels) noexcept {
+        float amount[3];
+        for (int i=0; i<3; ++i) amount[i] = mix[i].next();
+        for (int c=0; c<channels; ++c) {
+            float sum = 0;
+            for (int i=0; i<3; ++i)
+                if (amount[i] > 0)
+                    sum += amount[i] * ch[c].path[i].tick(frame[c], models[i], offsets[i], on.value, off.value);
+            frame[c] = sum;
+        }
+    }
+    Peaks process(float* const* audio, int channels, int count, const Settings& s) noexcept {
+        if (count < 1 || channels < 1 || channels > 2) return {};
+        configure(s);
+        Peaks peaks;
+        for (int i = 0; i < count; ++i, ++hostIndex) {
+            float frame[2] {};
+            float gain = input.next(), out = output.next();
+            on.next(); off.next();
+            if ((control++ & 15) == 0) { control = 1; updateTone(); }
+            for (int c = 0; c < channels; ++c) {
+                const float v = audio[c][i];
+                frame[c] = std::isfinite(v) ? std::clamp(v * gain, -8.f, 8.f) : 0.f;
+                peaks.input = std::max(peaks.input,std::abs(frame[c]));
+            }
+            if (delay == 0) {
+                compute(frame,channels);
+            } else {
+                for (int c=0; c<channels; ++c) ch[c].input[hostIndex] = frame[c];
+                while (double(internalIndex)*ratio <= double(hostIndex)+1.e-8) {
+                    const double time = double(internalIndex)*ratio - inputSinc.half;
+                    for (int c=0; c<channels; ++c)
+                        frame[c] = inputSinc.get(ch[c].input,time);
+                    compute(frame,channels);
+                    for (int c=0; c<channels; ++c) ch[c].output[internalIndex] = frame[c];
+                    ++internalIndex;
+                }
+                const double time = double(hostIndex-delay+inputSinc.half)/ratio;
+                for (int c=0; c<channels; ++c)
+                    frame[c] = outputSinc.get(ch[c].output,time);
+            }
+            for (int c=0; c<channels; ++c) {
+                float v = frame[c];
+                for (int j=0; j<5; ++j) v = ch[c].filter[j].tick(v,eq[j]);
+                v *= out;
+                peaks.output = std::max(peaks.output,std::abs(v));
+                audio[c][i] = v;
+            }
+        }
+        return peaks;
+    }
+};
+
+Engine::Engine() : impl(std::make_unique<Impl>()) {}
+Engine::~Engine() = default;
+int Engine::prepare(double rate) {
+    auto& e = *impl;
+    e.rate = (std::isfinite(rate) && rate >= 8000 && rate <= 768000) ? rate : internalRate;
+    e.ratio = e.rate / internalRate;
+    e.delay = 0;
+    if (e.ratio != 1.) {
+        e.inputSinc.init(e.ratio);
+        e.outputSinc.init(1./e.ratio);
+        e.delay = int(std::ceil(e.inputSinc.half + e.outputSinc.half*e.ratio));
+    }
+    for (int i=0; i<3; ++i)
+        for (int j=0; j<3; ++j)
+            e.offsets[i][j] = std::tanh(models[i].drive[stages*preTaps+j]);
+    e.clear();
+    return e.delay;
+}
+void Engine::reset() noexcept { impl->clear(); }
+Peaks Engine::process(float* const* audio, int channels, int count, const Settings& settings) noexcept {
+    return impl->process(audio, channels, count, settings);
+}
+}
