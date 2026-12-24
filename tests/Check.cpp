@@ -21,7 +21,8 @@ int main(int argc,char** argv) {
     try {
         ScopedJuceInitialiser_GUI gui;
         RottingAmp p;
-        require(p.getParameters().size()==10,"Wrong parameter count");
+        require(p.getParameters().size()==11 && p.cabinetEnabled(),"Cabinet must default to ON");
+        require(p.state.getParameter("cab")->getParameterIndex()==10,"Cabinet must be appended");
         require(p.getTotalNumInputChannels()==2,"Stereo default");
         for (auto rate : {44100.,48000.,96000.}) {
             p.prepareToPlay(rate,128);
@@ -29,6 +30,7 @@ int main(int argc,char** argv) {
             AudioBuffer<float> data(2,128); MidiBuffer midi;
             for (int j=0;j<90;++j) {
                 if (j%10==0) p.select((j/10)%3);
+                set(p,"cab",float((j/6)%2));
                 for (int k=1; k<=5; ++k)
                     set(p,RottingAmp::ids[k],(j%3-1)*9.f);
                 data.clear(); data.setSample(0,j%128,.12f);
@@ -49,8 +51,20 @@ int main(int argc,char** argv) {
         p.setStateInformation(data.getData(),int(data.getSize()));
         require(p.model()==1 && std::abs(p.state.getRawParameterValue("on")->load()+11.3f)<.05f,"Recall failed");
         require(std::abs(p.state.getRawParameterValue("presence")->load()-3.f)<.05f,"EQ recall");
+        auto legacy=p.state.copyState();
+        legacy.removeChild(legacy.getChildWithProperty("id","cab"),nullptr);
+        MemoryBlock oldState;
+        AudioProcessor::copyXmlToBinary(*legacy.createXml(),oldState);
+        set(p,"cab",0.f);
+        MemoryBlock directState;
+        p.getStateInformation(directState);
+        p.setStateInformation(oldState.getData(),int(oldState.getSize()));
+        require(p.cabinetEnabled() && p.model()==1,"0.1.0 state should enable the cab");
+        p.setStateInformation(directState.getData(),int(directState.getSize()));
+        require(!p.cabinetEnabled(),"Cabinet bypass was not restored");
+        require(std::abs(p.state.getRawParameterValue("on")->load()+11.3f)<.05f,"Lost mic level");
         p.recall();
-        require(p.model()==1,"Session reset changed amp");
+        require(p.model()==1 && p.cabinetEnabled(),"Session should restore cab but keep amp");
         for (int i=0; i<9; ++i)
             require(std::abs(p.state.getRawParameterValue(RottingAmp::ids[i])->load())<.001f,"Wrong neutral");
         std::unique_ptr<AudioProcessorEditor> editor(p.createEditor());
@@ -59,8 +73,19 @@ int main(int argc,char** argv) {
         for (int i=0;i<3;++i) {
             p.select(i); panel->syncModel();
             auto* slider=panel->findChildWithID("off");
+            auto* on=panel->findChildWithID("on");
+            auto* cab=dynamic_cast<Button*>(panel->findChildWithID("cab"));
             require(slider && slider->isEnabled()==(i!=2),"OFF should be inactive on bass only");
+            require(cab && cab->getToggleState() && on && on->isEnabled(),"Missing controls");
             if (argc>1) snapshot(*panel,File::getCurrentWorkingDirectory().getChildFile(argv[1]),i);
+            cab->setToggleState(false,sendNotificationSync);
+            panel->syncModel();
+            require(!p.cabinetEnabled() && !on->isVisible() && !slider->isVisible(),"Cab button routing");
+            if (argc>1) snapshot(*panel,File::getCurrentWorkingDirectory().getChildFile(argv[1]),3+i);
+            p.select((i+1)%3); panel->syncModel();
+            require(!p.cabinetEnabled() && !on->isEnabled(),"Cab state changed with amplifier");
+            set(p,"cab",1.f); panel->syncModel();
+            require(cab->getToggleState() && on->isVisible() && slider->isVisible(),"Cab automation");
         }
         std::cout << "Editor, automation, reset, state, mutes and PDC passed.\n";
     } catch (std::exception& e) {std::cerr << e.what() << "\n";return 1;}

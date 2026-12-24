@@ -16,13 +16,14 @@ int main(int argc, char** argv) {
     try {
         rot::Engine engine;
         rot::Settings s;
-        if (argc == 7) {
+        if (argc == 7 || argc == 8) {
             // Render an existing 32-bit mono PCM stream. Format is little-endian float.
             std::ifstream src(argv[1], std::ios::binary);
             std::ofstream dst(argv[2], std::ios::binary);
             check(src.good() && dst.good(), "Cannot open input or output");
             s.amp = std::stoi(argv[3]);
             s.on = std::stof(argv[4]); s.off = std::stof(argv[5]);
+            if (argc==8) s.cabinet=std::stoi(argv[7])!=0;
             auto rate = std::stod(argv[6]);
             auto latency = engine.prepare(rate);
             auto t = std::chrono::steady_clock::now();
@@ -47,8 +48,8 @@ int main(int argc, char** argv) {
             int delay = engine.prepare(rate);
             check(rate == 44100 ? delay == 0 : delay > 0,"Bad latency");
             for (s.amp=0; s.amp<3; ++s.amp) {
-                auto render = [&](int block, float on, float off) {
-                    engine.reset(); s.on=on; s.off=off;
+                auto render = [&](int block, float on, float off, bool cab=true) {
+                    engine.reset(); s.on=on; s.off=off; s.cabinet=cab;
                     std::vector<float> out(17003,0), right(out);
                     out[49]=.33f;
                     for (int i=0; i<int(out.size()); i+=block) {
@@ -66,6 +67,40 @@ int main(int argc, char** argv) {
                 check((*std::max_element(b.begin(),b.end())>.0001f)==(s.amp!=2),"Incorrect OFF routing");
                 for (size_t j=0; j<a.size(); ++j)
                     check(std::abs(c[j]-a[j]-b[j])<.00001f,"Mic sum mismatch");
+                auto pre = render(37,-60,-60,false);
+                check(pre==render(2048,6,-13,false),"Faders or buffer size affect bypass");
+                check(*std::max_element(pre.begin(),pre.end())>.0001f && pre!=c,"Bypass routing");
+                s.output=-6.0206f;
+                auto half=render(128,0,0,false);
+                s.output=0.f;
+                for (size_t j=0; j<pre.size(); ++j)
+                    check(std::abs(half[j]-.5f*pre[j])<.00001f,"Output trim bypassed");
+                s.eq[2]=6.f;
+                check(pre!=render(128,0,0,false),"EQ disabled by cabinet bypass");
+                s.eq[2]=0.f;
+                if (rate==44100.) {
+                    // Switch during a sustained test step. Compare both ends of each ramp
+                    // to independent always-on and always-off paths, including their histories.
+                    auto stepped=[&](int mode) {
+                        engine.reset();
+                        std::vector<float> out(22000);
+                        std::fill_n(out.begin(),13000,.10f);
+                        out[3000]=-.22f;
+                        out[3900]=.33f;
+                        for (int i=0; i<int(out.size()); i+=100) {
+                            s.cabinet=(mode==1 || (mode==2 && (i<3000 || i>=3900)));
+                            float* p=out.data()+i;
+                            engine.process(&p,1,100,s);
+                        }
+                        return out;
+                    };
+                    auto dry=stepped(0), wet=stepped(1), switched=stepped(2);
+                    for (int j=0; j<int(dry.size()); ++j) {
+                        auto t=std::clamp((j-3000+1)/662.f,0.f,1.f)-std::clamp((j-3900+1)/662.f,0.f,1.f);
+                        check(std::abs(switched[j]-(wet[j]+t*(dry[j]-wet[j])))<2.e-5f,"Cab fade or history mismatch");
+                    }
+                    check(std::abs(dry[12800])<1.e-6f && std::abs(dry.back())<1.e-6f,"Pre-cab DC leak");
+                }
             }
             std::cout << "Passed at " << int(rate) << " Hz, PDC " << delay << "\n";
         }

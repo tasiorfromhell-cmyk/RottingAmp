@@ -7,6 +7,7 @@ struct Settings {
     int amp = 0;
     float input = 0, output = 0, on = 0, off = 0;
     std::array<float, 5> eq {}; // LOW, MID, HI, PRESENCE, RESONANCE (DEPTH)
+    bool cabinet = true;
 };
 
 struct Peaks { float input = 0, output = 0; };

@@ -1,5 +1,6 @@
 #include "Processor.h"
 #include "Panel.h"
+#include <string_view>
 
 RottingAmp::State::ParameterLayout RottingAmp::layout() {
     using namespace juce;
@@ -24,6 +25,8 @@ RottingAmp::State::ParameterLayout RottingAmp::layout() {
             });
         result.add(std::make_unique<AudioParameterFloat>(ParameterID{ids[i],1},titles[i],scale,0.f,attrs));
     }
+    // Append only, keeping all 0.1.0 IDs and host parameter indices intact.
+    result.add(std::make_unique<AudioParameterBool>(ParameterID{"cab",2},"Cabinet",true));
     return result;
 }
 
@@ -31,7 +34,7 @@ RottingAmp::RottingAmp()
     : AudioProcessor(BusesProperties().withInput("Input",juce::AudioChannelSet::stereo(),true)
                                       .withOutput("Output",juce::AudioChannelSet::stereo(),true)),
       state(*this,nullptr,"RottingAmp",layout()) {
-    for (int i=0; i<10; ++i) raw[size_t(i)] = state.getRawParameterValue(ids[i]);
+    for (size_t i=0; i<raw.size(); ++i) raw[i] = state.getRawParameterValue(ids[i]);
     for (auto& p: peaks) p.store(0);
 }
 bool RottingAmp::isBusesLayoutSupported(const BusesLayout& bus) const {
@@ -52,6 +55,7 @@ void RottingAmp::processBlock(juce::AudioBuffer<float>& block, juce::MidiBuffer&
     rot::Settings s;
     s.amp=model(); s.input=raw[0]->load(); s.output=raw[6]->load();
     s.on=raw[7]->load(); s.off=raw[8]->load();
+    s.cabinet=cabinetEnabled();
     for (size_t i=0; i<5; ++i) s.eq[i] = raw[i+1]->load();
     const auto meters = engine.process(block.getArrayOfWritePointers(),block.getNumChannels(),
                                        block.getNumSamples(),s);
@@ -68,8 +72,9 @@ void RottingAmp::select(int index) {
     p->endChangeGesture();
 }
 void RottingAmp::recall() {
-    for (int i=0; i<9; ++i) {
-        auto* p=state.getParameter(ids[i]);
+    for (auto id : ids) {
+        if (std::string_view(id) == "amp") continue;
+        auto* p=state.getParameter(id);
         p->beginChangeGesture();
         p->setValueNotifyingHost(p->getDefaultValue());
         p->endChangeGesture();
@@ -79,8 +84,13 @@ void RottingAmp::getStateInformation(juce::MemoryBlock& data) {
     if (auto xml = state.copyState().createXml()) copyXmlToBinary(*xml,data);
 }
 void RottingAmp::setStateInformation(const void* data,int bytes) {
-    if (auto xml = getXmlFromBinary(data,bytes))
-        if (xml->hasTagName(state.state.getType())) state.replaceState(juce::ValueTree::fromXml(*xml));
+    const auto xml = getXmlFromBinary(data,bytes);
+    if (!xml || !xml->hasTagName(state.state.getType())) return;
+    auto incoming = juce::ValueTree::fromXml(*xml);
+    // Old sessions always used the cabinet, even when recalled into a bypassed instance.
+    if (!incoming.getChildWithProperty("id","cab").isValid())
+        incoming.appendChild(juce::ValueTree("PARAM", {{"id","cab"},{"value",1.f}}), nullptr);
+    state.replaceState(incoming);
 }
 juce::AudioProcessorEditor* RottingAmp::createEditor() { return new Panel(*this); }
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new RottingAmp(); }

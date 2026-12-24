@@ -105,7 +105,7 @@ void Panel::Skin::drawLinearSlider(Graphics& g,int x,int y,int w,int h,float pos
 
 void Panel::Skin::drawButtonBackground(Graphics& g,Button& b,const Colour&,bool over,bool down) {
     const auto bounds=b.getLocalBounds().toFloat().reduced(1);
-    bool active=b.getToggleState();
+    bool active=b.getToggleState() && b.getComponentID()!="cab";
     g.setColour(Colour(0xff080908));g.fillRoundedRectangle(bounds.expanded(1),4);
     Colour face=active ? copper : Colour(over ? 0xff494b49 : 0xff333534);
     if (down) face=face.darker(.25f);
@@ -116,7 +116,14 @@ void Panel::Skin::drawButtonBackground(Graphics& g,Button& b,const Colour&,bool 
 }
 void Panel::Skin::drawButtonText(Graphics& g,TextButton& b,bool,bool) {
     bool active=b.getToggleState();
-    if (b.getComponentID()=="reset") {
+    if (b.getComponentID()=="cab") {
+        g.setColour(coal);
+        g.fillRoundedRectangle(10.f,15.f,27.f,14.f,7.f);
+        g.setColour(active ? copper : muted);
+        g.fillEllipse(active ? 24.f:12.f,17.f,10.f,10.f);
+        label(g,active ? "CAB ON":"CAB OFF",39,0,b.getWidth()-46,b.getHeight(),
+              active ? paper : copper,14.f,Justification::centred,.025f);
+    } else if (b.getComponentID()=="reset") {
         g.setColour(muted);
         Path p; p.addCentredArc(22,21,6,6,0,-1.2f,4.4f,true);g.strokePath(p,PathStrokeType(1.7f));
         p.clear();p.addTriangle(14,20,15,13,20,19);g.fillPath(p);
@@ -138,14 +145,21 @@ Panel::Panel(RottingAmp& p) : AudioProcessorEditor(p), processor(p),
         addAndMakeVisible(b); b.setButtonText(models[i]);
         b.onClick = [this,i] { processor.select(i); syncModel(); };
     }
+    addAndMakeVisible(cabinetButton);
+    cabinetButton.setComponentID("cab");
+    cabinetButton.setButtonText("Cabinet");
+    cabinetButton.setClickingTogglesState(true);
+    cabinetButton.setTooltip("Switch the DL 212 and both SM57 paths on or off. Use OFF for an external IR.");
+    cabinetLink=std::make_unique<RottingAmp::State::ButtonAttachment>(p.state,"cab",cabinetButton);
+    cabinetButton.onClick=[this] { syncModel(); };
     addAndMakeVisible(recallButton);
     recallButton.setComponentID("reset");
     recallButton.setButtonText("Session");
-    recallButton.setTooltip("Restore session levels and tone. Keep the current amplifier.");
-    recallButton.onClick=[this] {processor.recall();};
+    recallButton.setTooltip("Restore session levels and tone, switch cabinet on and keep the current amplifier.");
+    recallButton.onClick=[this] {processor.recall(); syncModel();};
     const char* hints[] {"DI trim before the distortion stages","Low shelf at 180 Hz",
         "Midrange at 720 Hz","High shelf at 2.35 kHz","Presence shelf at 4.6 kHz",
-        "Cabinet resonance at 105 Hz","Output after the microphone mix",
+        "Resonance at 105 Hz","Final output level",
         "SM57 on axis. Pull down to mute.","SM57 at 55 degrees. Pull down to mute."};
     for (int i=0; i<9; ++i) {
         auto& d=dials[i]; addAndMakeVisible(d);
@@ -165,16 +179,21 @@ Panel::Panel(RottingAmp& p) : AudioProcessorEditor(p), processor(p),
 }
 Panel::~Panel() {stopTimer();setLookAndFeel(nullptr);}
 void Panel::resized() {
-    for (int i=0;i<3;++i) selectors[i].setBounds(355+154*i,29,150,44);
-    recallButton.setBounds(865,29,126,44);
+    for (int i=0;i<3;++i) selectors[i].setBounds(340+142*i,29,138,44);
+    cabinetButton.setBounds(790,29,110,44);
+    recallButton.setBounds(907,29,105,44);
     for (int i=0; i<7; ++i) dials[i].setBounds(centers[i]-49,194,98,98);
     for (int i=7; i<9; ++i) dials[i].setBounds(centers[i]-43,173,86,195);
 }
 void Panel::syncModel() {
-    if (active == processor.model()) return;
+    if (active == processor.model() && cabinet == processor.cabinetEnabled()) return;
     active = processor.model();
+    cabinet = processor.cabinetEnabled();
     for (int i=0; i<3; ++i) selectors[i].setToggleState(i==active,dontSendNotification);
-    dials[8].setEnabled(active!=2);
+    dials[7].setEnabled(cabinet);
+    dials[8].setEnabled(cabinet && active!=2);
+    dials[7].setVisible(cabinet);
+    dials[8].setVisible(cabinet);
     dials[5].setName(active==1 ? "Depth":"Resonance");
     repaint();
 }
@@ -232,8 +251,8 @@ void Panel::background(Graphics& g) {
         g.setColour(copper);g.drawText("AMP",244,21,80,48,Justification::centredLeft,false);
     }
     label(g,"GUITAR  /  BASS   AMPLIFIER",95,65,215,16,muted,11.8f,Justification::centredLeft,.19f);
-    g.setColour(Colour(0xff0b0c0c));g.fillRoundedRectangle(349.f,23.f,470.f,56.f,6);
-    g.setColour(Colour(0xff454644));g.drawRoundedRectangle(349.f,23.f,470.f,56.f,6,1);
+    g.setColour(Colour(0xff0b0c0c));g.fillRoundedRectangle(334.f,23.f,434.f,56.f,6);
+    g.setColour(Colour(0xff454644));g.drawRoundedRectangle(334.f,23.f,434.f,56.f,6,1);
     groove(g,43,154,704);groove(g,43,340,704);
     label(g,"METAL MUFF   /   CLEAN CHANNEL",335,113,407,33,muted,13.4f,Justification::centredRight,.09f);
     for (int i : {0,6}) {
@@ -241,7 +260,6 @@ void Panel::background(Graphics& g) {
         g.setColour(Colour(0xff151615));g.fillRect(x,178,1,142);
         g.setColour(Colour(0xff454744));g.fillRect(x+1,178,1,142);
     }
-    label(g,"DL 212    /    G75",44,425,285,30,muted,13,Justification::centredLeft,.15f);
     for (int i=0;i<2;++i) for (int j=0;j<2;++j)
         screw(g, i==0 ? 16.f : W-16.f,j==0 ? 16.f : H-17.f,.75f+1.2f*i+.6f*j);
 }
@@ -263,6 +281,33 @@ void Panel::meter(Graphics& g,int which,int x) {
     label(g,str,x+289,369,47,19,hold[which] ? copper:paper,15,Justification::centredRight,.01f,true);
 }
 
+void Panel::directPanel(Graphics& g) {
+    const int left=divider+1, width=W-left;
+    label(g,"PRE-CAB OUT",left,112,width,33,paper,15.2f,Justification::centred,.12f);
+    groove(g,811,144,207);
+    // Panel jack represents the signal sent to the next insert in the host.
+    constexpr float cx=915, cy=232;
+    auto disc=[&](float r) {g.fillEllipse(cx-r,cy-r,2*r,2*r);};
+    g.setColour(Colours::black.withAlpha(.42f));
+    g.fillEllipse(cx-54,cy-48,108,108);
+    gradient(g,Colour(0xff61645f),coal,cy-53,cy+53); disc(53);
+    g.setColour(Colour(0xff101111)); disc(51);
+    g.setColour(copper);g.drawEllipse(cx-47,cy-47,94,94,2);
+    Path nut;
+    nut.addPolygon({cx,cy},6,41.f,MathConstants<float>::pi/6);
+    gradient(g,Colour(0xffdbdbcf),Colour(0xff4b4c49),cy-35,cy+35);
+    g.fillPath(nut);
+    gradient(g,Colour(0xff393a38),Colour(0xffeeecde),cy-30,cy+30); disc(31);
+    g.setColour(coal);disc(27);
+    gradient(g,Colour(0xffc7c7bd),Colour(0xff525450),cy-26,cy+26);disc(24);
+    gradient(g,Colour(0xff090a0a),Colour(0xff4a4b46),cy-20,cy+20);disc(19);
+    g.setColour(Colour(0xff080909));disc(16);
+    label(g,"CAB OFF",left,300,width,29,copper,21,Justification::centred,.12f);
+    label(g,"Insert your IR loader",left,343,width,20,paper,15,Justification::centred,.015f);
+    label(g,"after RottingAmp",left,363,width,20,paper,15,Justification::centred,.015f);
+    label(g,"MIC MIX BYPASSED",left,425,width,30,muted,12.5f,Justification::centred,.12f);
+}
+
 void Panel::paint(Graphics& g) {
     g.drawImageAt(surface,0,0);
     const char* names[] = {"EVH 5150 CLASSIC","BLACKSTAR","5150 BASS"};
@@ -276,6 +321,9 @@ void Panel::paint(Graphics& g) {
         label(g,readout(v),cx-46,298,92,24,std::abs(v)<.05 ? muted:copper,15,Justification::centred,.012f,true);
     }
     meter(g,0,42);meter(g,1,415);
+    label(g,cabinet ? "DL 212    /    G75":"DIRECT   /   NO CAB",44,425,285,30,
+          muted,13,Justification::centredLeft,.15f);
+    if (!cabinet) { directPanel(g); return; }
     const bool bass=active==2;
     label(g,bass?"SINGLE SM57":"FREDMAN   /   SM57",divider+2,112,W-divider-5,33,paper,15.2f);
     groove(g,811,144,207);

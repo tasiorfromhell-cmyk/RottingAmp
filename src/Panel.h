@@ -18,15 +18,18 @@ private:
     };
     void timerCallback() override;
     void background(juce::Graphics&);
+    void directPanel(juce::Graphics&);
     void meter(juce::Graphics&, int, int);
     RottingAmp& processor;
     Skin skin;
     juce::Image surface;
     juce::Slider dials[9];
     std::unique_ptr<RottingAmp::State::SliderAttachment> links[9];
-    juce::TextButton selectors[3], recallButton;
+    juce::TextButton selectors[3], recallButton, cabinetButton;
+    std::unique_ptr<RottingAmp::State::ButtonAttachment> cabinetLink;
     juce::TooltipWindow help { this, 700 };
     int active = -1;
+    bool cabinet = true;
     float level[2] {-70,-70};
     int hold[2] {};
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Panel)

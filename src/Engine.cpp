@@ -12,12 +12,15 @@ namespace rot {
 namespace {
 constexpr int stages = 3, preTaps = 512, micTaps = 2048;
 constexpr double internalRate = 44100.0, pi = 3.14159265358979323846;
-struct Model { const float *drive, *on, *off; };
+struct Model { const float *drive, *on, *off; float directGain; };
+// Fixed trims match pre-cab AC RMS to the unity mic mix over 15-56 s of each DI pair.
 constexpr Model models[] = {
-    {profile::drive0, profile::on0, profile::off0},
-    {profile::drive1, profile::on1, profile::off1},
-    {profile::drive2, profile::on2, nullptr}
+    {profile::drive0, profile::on0, profile::off0, .09778f},
+    {profile::drive1, profile::on1, profile::off1, .09040f},
+    {profile::drive2, profile::on2, nullptr, .04984f}
 };
+constexpr int cabFadeSamples = 662; // 15 ms at the fixed 44.1 kHz processing rate
+constexpr double dcStep = 1.0 - 0.9978651441935537; // 1 - exp(-2*pi*15/44100)
 static_assert(std::size(profile::drive0) == preTaps * stages + 6);
 static_assert(std::size(profile::on0) == micTaps);
 float dbGain(float db) noexcept { return db <= -60 ? 0.f : std::pow(10.f, db / 20.f); }
@@ -55,7 +58,9 @@ template<int N> struct History {
 struct Path {
     History<preTaps> pre[stages];
     History<micTaps> mic;
-    float tick(float x, const Model& model, const float* offset, float on, float off) noexcept {
+    double dc = 0;
+    float tick(float x, const Model& model, const float* offset, float on, float off,
+               float cabMix) noexcept {
         x *= 10.f;
         const auto* coeff = model.drive;
         const auto* bias = coeff + stages * preTaps;
@@ -64,10 +69,17 @@ struct Path {
             const float u = pre[i].dot(coeff + i*preTaps);
             x = std::tanh(u + bias[i]) - offset[i] + bias[stages+i] * u;
         }
+        // Keep both histories warm. The original FIR suppresses the DC from the
+        // asymmetric stages. Provide separate DC rejection on the direct path.
+        const double ac = double(x) - dc;
+        dc += dcStep * ac;
+        const float direct = float(ac) * model.directGain;
         mic.push(x);
+        if (cabMix <= 0.f) return direct;
         float y = on > 0 ? mic.dot(model.on) * on : 0;
         if (model.off != nullptr && off > 0) y += mic.dot(model.off) * off;
-        return y;
+        if (cabMix >= 1.f) return y;
+        return direct + cabMix * (y - direct);
     }
 };
 
@@ -165,7 +177,7 @@ struct Engine::Impl {
     double rate = internalRate, ratio = 1;
     int delay = 0, control = 0;
     int64_t hostIndex = 0, internalIndex = 0;
-    Ramp input, output, on, off, mix[3], tone[5];
+    Ramp input, output, on, off, cabinet, mix[3], tone[5];
     Biquad eq[5];
     float offsets[3][3] {};
     bool first = true;
@@ -178,6 +190,7 @@ struct Engine::Impl {
         int n = first ? 0 : int(rate*.016);
         input.set(dbGain(s.input), n); output.set(dbGain(s.output), n);
         on.set(dbGain(s.on),n); off.set(dbGain(s.off),n);
+        cabinet.set(s.cabinet ? 1.f : 0.f, first ? 0 : cabFadeSamples);
         for (int i=0; i<5; ++i) tone[i].set(s.eq[size_t(i)],first ? 0 : std::max(1,n/16));
         for (int i=0; i<3; ++i) {
             if (i == s.amp && mix[i].value == 0 && !first) {
@@ -198,13 +211,15 @@ struct Engine::Impl {
         eq[4].design(rate, 105, 1.18, 0, tone[4].next());
     }
     void compute(float* frame,int channels) noexcept {
+        const float cabMix = cabinet.next();
         float amount[3];
         for (int i=0; i<3; ++i) amount[i] = mix[i].next();
         for (int c=0; c<channels; ++c) {
             float sum = 0;
             for (int i=0; i<3; ++i)
                 if (amount[i] > 0)
-                    sum += amount[i] * ch[c].path[i].tick(frame[c], models[i], offsets[i], on.value, off.value);
+                    sum += amount[i] * ch[c].path[i].tick(frame[c], models[i], offsets[i],
+                                                          on.value, off.value, cabMix);
             frame[c] = sum;
         }
     }

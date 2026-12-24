@@ -6,7 +6,7 @@ class RottingAmp final : public juce::AudioProcessor {
 public:
     using State = juce::AudioProcessorValueTreeState;
     inline static constexpr const char* ids[] = {
-        "input","low","mid","hi","presence","resonance","output","on","off","amp"
+        "input","low","mid","hi","presence","resonance","output","on","off","amp","cab"
     };
     RottingAmp();
     const juce::String getName() const override { return "RottingAmp"; }
@@ -30,13 +30,14 @@ public:
     void getStateInformation(juce::MemoryBlock&) override;
     void setStateInformation(const void*, int) override;
     int model() const noexcept { return juce::jlimit(0,2,juce::roundToInt(raw[9]->load())); }
+    bool cabinetEnabled() const noexcept { return raw[10]->load() >= .5f; }
     void select(int);
     void recall();
     State state;
     std::atomic<float> peaks[2] {};
 private:
     static State::ParameterLayout layout();
-    std::array<std::atomic<float>*, 10> raw {};
+    std::array<std::atomic<float>*, std::size(ids)> raw {};
     rot::Engine engine;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(RottingAmp)
 };

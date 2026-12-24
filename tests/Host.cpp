@@ -7,29 +7,74 @@ using namespace juce;
 void require(bool v, const char* message) {
     if (!v) throw std::runtime_error(message);
 }
+namespace {
+auto loadPlugin(AudioPluginFormatManager& manager, const String& path, int rate, int block) {
+    OwnedArray<PluginDescription> descriptions;
+    const auto file = File::getCurrentWorkingDirectory().getChildFile(path);
+    manager.getFormat(0)->findAllTypesForFile(descriptions,file.getFullPathName());
+    require(descriptions.size()==1 && descriptions[0]->name=="RottingAmp","VST3 scan failed");
+    String error;
+    auto fx=manager.createPluginInstance(*descriptions[0],rate,block,error);
+    if (!fx) throw std::runtime_error(error.toStdString());
+    return fx;
+}
+AudioProcessorParameter* parameter(AudioPluginInstance& fx, const String& name) {
+    for (auto* p: fx.getParameters())
+        if (p->getName(80)==name) return p;
+    throw std::runtime_error("Missing parameter " + name.toStdString());
+}
+void checkUpgrade(AudioPluginFormatManager& manager,const String& previous,const String& current) {
+    MemoryBlock state;
+    {
+        auto old=loadPlugin(manager,previous,44100,128);
+        parameter(*old,"Amplifier")->setValueNotifyingHost(.5f);
+        parameter(*old,"Presence")->setValueNotifyingHost(.75f);
+        parameter(*old,"SM57 ON (0 deg)")->setValueNotifyingHost(.5f);
+        old->getStateInformation(state);
+        require(state.getSize()>0,"Old VST3 did not save its state");
+    }
+    auto fx=loadPlugin(manager,current,44100,128);
+    auto* cab=parameter(*fx,"Cabinet");
+    cab->setValueNotifyingHost(0.f);
+    fx->setStateInformation(state.getData(),int(state.getSize()));
+    require(cab->getValue()==1.f,"Legacy VST3 must enable cabinet");
+    require(parameter(*fx,"Amplifier")->getValue()==.5f,"Legacy amp mismatch");
+    require(std::abs(parameter(*fx,"Presence")->getValue()-.75f)<.005f,"Legacy EQ mismatch");
+    require(std::abs(parameter(*fx,"SM57 ON (0 deg)")->getValue()-.5f)<.005f,"Legacy fader mismatch");
+    cab->setValueNotifyingHost(0.f);
+    MemoryBlock bypassed;
+    fx->getStateInformation(bypassed);
+    cab->setValueNotifyingHost(1.f);
+    fx->setStateInformation(bypassed.getData(),int(bypassed.getSize()));
+    require(cab->getValue()==0.f,"Cabinet bypass not saved by VST3");
+    std::cout << "Legacy VST3 import and cabinet state round-trip passed.\n";
+}
+}
 int main(int argc, char** argv) {
     try {
-        require(argc==7,"Usage: check_vst3 bundle input.f32 output.f32 amp-index rate block");
         ScopedJuceInitialiser_GUI gui;
         AudioPluginFormatManager manager;
         manager.addFormat(new VST3PluginFormat());
-        OwnedArray<PluginDescription> descriptions;
-        const auto file = File::getCurrentWorkingDirectory().getChildFile(argv[1]);
-        manager.getFormat(0)->findAllTypesForFile(descriptions,file.getFullPathName());
-        require(descriptions.size()==1 && descriptions[0]->name=="RottingAmp","VST3 scan failed");
+        if (argc==4 && std::string(argv[1])=="--upgrade") {
+            checkUpgrade(manager,argv[2],argv[3]);
+            return 0;
+        }
+        require(argc==7 || argc==8,"Usage: check_vst3 bundle input.f32 output.f32 amp-index rate block [cab 0|1]");
         const int amp=std::stoi(argv[4]), rate=std::stoi(argv[5]), block=std::stoi(argv[6]);
         require(amp>=0 && amp<3 && block>0 && block<=8192 && rate>0,"Invalid arguments");
-        String error;
-        auto fx=manager.createPluginInstance(*descriptions[0],rate,block,error);
-        if (!fx) throw std::runtime_error(error.toStdString());
+        auto fx=loadPlugin(manager,argv[1],rate,block);
         require(fx->getTotalNumInputChannels()==2 && fx->getTotalNumOutputChannels()==2,"Layout");
-        AudioProcessorParameter* model=nullptr;
-        for (auto* p: fx->getParameters())
-            if (p->getName(80)=="Amplifier") model=p;
-        require(model!=nullptr,"Model selector missing");
+        auto* model=parameter(*fx,"Amplifier");
         model->setValueNotifyingHost(.5f*amp);
+        if (argc==8) {
+            int enabled=std::stoi(argv[7]);
+            require(enabled==0 || enabled==1,"Invalid cabinet state");
+            auto* cab=parameter(*fx,"Cabinet");
+            require(cab->getDefaultValue()==1.f,"Cabinet is not default-on");
+            cab->setValueNotifyingHost(float(enabled));
+        }
         fx->prepareToPlay(rate,block);
-        std::cout << descriptions[0]->name << " " << descriptions[0]->version << " / "
+        std::cout << fx->getName() << " " << fx->getPluginDescription().version << " / "
                   << model->getCurrentValueAsText() << " / latency " << fx->getLatencySamples() << "\n";
         std::ifstream src(argv[2],std::ios::binary);
         std::ofstream dst(argv[3],std::ios::binary);
