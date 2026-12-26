@@ -1,5 +1,6 @@
 #include "Engine.h"
 #include "Profiles.h"
+#include "DiMatch.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -23,6 +24,7 @@ constexpr int cabFadeSamples = 662; // 15 ms at the fixed 44.1 kHz processing ra
 constexpr double dcStep = 1.0 - 0.9978651441935537; // 1 - exp(-2*pi*15/44100)
 static_assert(std::size(profile::drive0) == preTaps * stages + 6);
 static_assert(std::size(profile::on0) == micTaps);
+static_assert(std::size(profile::blackstarDi5150) == preTaps);
 float dbGain(float db) noexcept { return db <= -60 ? 0.f : std::pow(10.f, db / 20.f); }
 
 // The session identifies one drive setting. Move the three operating points
@@ -79,17 +81,28 @@ struct Path {
     History<preTaps> pre[stages];
     History<micTaps> mic;
     double dc = 0;
-    float tick(float x, const Model& model, const float* offset, float on, float off,
-               float cabMix, const Drive& drive, int modelIndex) noexcept {
+    float distort(float x, const Model& model, const float* offset, const Drive& drive,
+                  int modelIndex, float match) noexcept {
         x *= 10.f;
         const auto* coeff = model.drive;
         const auto* bias = coeff + stages * preTaps;
         for (int i = 0; i < stages; ++i) {
             pre[i].push(x);
-            const float u = pre[i].dot(coeff + i*preTaps) * drive.stage[i];
+            // Both first-stage filters share the same live DI history. Evaluate
+            // the extra dot product only during a change of input profile.
+            const float* taps = coeff + i*preTaps;
+            const bool alternate = i == 0 && match > 0.f;
+            float filtered = pre[i].dot(alternate ? profile::blackstarDi5150 : taps);
+            if (alternate && match < 1.f) {
+                const float original = pre[i].dot(taps);
+                filtered = original + match * (filtered - original);
+            }
+            const float u = filtered * drive.stage[i];
             x = std::tanh(u + bias[i]) - offset[i] + bias[stages+i] * u;
         }
-        x *= drive.trim[modelIndex];
+        return x * drive.trim[modelIndex];
+    }
+    float listen(float x, const Model& model, float on, float off, float cabMix) noexcept {
         // Keep both histories warm. The original FIR suppresses the DC from the
         // asymmetric stages. Provide separate DC rejection on the direct path.
         const double ac = double(x) - dc;
@@ -185,9 +198,16 @@ struct Memory {
         return float(y);
     }
 };
+// Small residual corrections after clipping, calibrated against 5150 ON+OFF.
+// The same correction feeds both microphones and the pre-cabinet output.
+struct MatchBand { double hz, q; float db; };
+constexpr MatchBand matchBands[] {
+    {115,4,1.15f}, {139,5,-1.65f}, {165,4,.45f}, {285,3,-.4f}, {535,1.25,-.49f}
+};
 struct Channel {
     Path path[3];
     Memory filter[5];
+    std::array<Memory,std::size(matchBands)> matchFilter {};
     Delay input,output;
 };
 } // namespace
@@ -198,9 +218,10 @@ struct Engine::Impl {
     double rate = internalRate, ratio = 1;
     int delay = 0, control = 0;
     int64_t hostIndex = 0, internalIndex = 0;
-    Ramp input, output, on, off, cabinet, mix[3], tone[5], gainPosition;
+    Ramp input, output, on, off, cabinet, mix[3], tone[5], gainPosition, diMatch;
     std::array<Drive, 101> driveTable;
     Biquad eq[5];
+    Biquad matchEq[std::size(matchBands)];
     float offsets[3][3] {};
     bool first = true;
     void clear() noexcept {
@@ -213,12 +234,18 @@ struct Engine::Impl {
         input.set(dbGain(s.input), n); output.set(dbGain(s.output), n);
         on.set(dbGain(s.on),n); off.set(dbGain(s.off),n);
         cabinet.set(s.cabinet ? 1.f : 0.f, first ? 0 : cabFadeSamples);
+        if (s.diMatch && diMatch.value == 0.f)
+            for (auto& c: ch) c.matchFilter = {};
+        diMatch.set(s.diMatch ? 1.f : 0.f, first ? 0 : 882);
         const float knob = std::isfinite(s.gain) ? std::clamp(s.gain,0.f,10.f) : 5.f;
         gainPosition.set(knob*10.f, first ? 0 : 882); // 20 ms at internalRate
         for (int i=0; i<5; ++i) tone[i].set(s.eq[size_t(i)],first ? 0 : std::max(1,n/16));
         for (int i=0; i<3; ++i) {
             if (i == s.amp && mix[i].value == 0 && !first) {
-                for (auto& c: ch) c.path[i] = {};
+                for (auto& c: ch) {
+                    c.path[i] = {};
+                    if (i == 0) c.matchFilter = {};
+                }
             }
             mix[i].set(i == s.amp ? 1.f : 0.f, first ? 0 : 1323);
         }
@@ -249,14 +276,24 @@ struct Engine::Impl {
     void compute(float* frame,int channels) noexcept {
         const auto drive=nextDrive();
         const float cabMix = cabinet.next();
+        const float blend = diMatch.next();
         float amount[3];
         for (int i=0; i<3; ++i) amount[i] = mix[i].next();
         for (int c=0; c<channels; ++c) {
             float sum = 0;
-            for (int i=0; i<3; ++i)
-                if (amount[i] > 0)
-                    sum += amount[i] * ch[c].path[i].tick(frame[c], models[i], offsets[i],
-                                                          on.value, off.value, cabMix, drive, i);
+            for (int i=0; i<3; ++i) {
+                if (amount[i] <= 0) continue;
+                auto& path = ch[c].path[i];
+                const float match = i == 0 ? blend : 0.f;
+                float x = path.distort(frame[c],models[i],offsets[i],drive,i,match);
+                if (match > 0.f) {
+                    float corrected = x;
+                    for (size_t j=0; j<std::size(matchBands); ++j)
+                        corrected = ch[c].matchFilter[j].tick(corrected,matchEq[j]);
+                    x = match >= 1.f ? corrected : x + match * (corrected - x);
+                }
+                sum += amount[i] * path.listen(x,models[i],on.value,off.value,cabMix);
+            }
             frame[c] = sum;
         }
     }
@@ -316,6 +353,10 @@ int Engine::prepare(double rate) {
     }
     for (size_t i=0; i<e.driveTable.size(); ++i)
         e.driveTable[i]=driveAt((float(i)-50.f)/50.f);
+    for (size_t j=0; j<std::size(matchBands); ++j) {
+        const auto& band = matchBands[j];
+        e.matchEq[j].design(internalRate,band.hz,band.q,0,band.db);
+    }
     for (int i=0; i<3; ++i)
         for (int j=0; j<3; ++j)
             e.offsets[i][j] = std::tanh(models[i].drive[stages*preTaps+j]);

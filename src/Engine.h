@@ -9,6 +9,7 @@ struct Settings {
     std::array<float, 5> eq {}; // LOW, MID, HI, PRESENCE, RESONANCE (DEPTH)
     bool cabinet = true;
     float gain = 5.f; // Session setting, 0 to 10
+    bool diMatch = false; // Blackstar session DI into EVH 5150 only
 };
 
 struct Peaks { float input = 0, output = 0; };

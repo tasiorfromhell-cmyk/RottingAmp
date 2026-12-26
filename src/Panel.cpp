@@ -113,7 +113,7 @@ void Panel::Skin::drawLinearSlider(Graphics& g,int x,int y,int w,int h,float pos
 
 void Panel::Skin::drawButtonBackground(Graphics& g,Button& b,const Colour&,bool over,bool down) {
     const auto bounds=b.getLocalBounds().toFloat().reduced(1);
-    bool active=b.getToggleState() && b.getComponentID()!="cab";
+    bool active=b.getToggleState() && b.getComponentID()!="cab" && b.getComponentID()!="diMatch";
     g.setColour(Colour(0xff080908));g.fillRoundedRectangle(bounds.expanded(1),4);
     Colour face=active ? Colour(0xffee4c44) : Colour(over ? 0xff504c46 : 0xff363431);
     if (down) face=face.darker(.25f);
@@ -131,6 +131,18 @@ void Panel::Skin::drawButtonText(Graphics& g,TextButton& b,bool,bool) {
         g.fillEllipse(active ? 24.f:12.f,17.f,10.f,10.f);
         label(g,active ? "CAB ON":"CAB OFF",39,0,b.getWidth()-46,b.getHeight(),
               active ? paper : accent,14.f,Justification::centred,.025f);
+    } else if (b.getComponentID()=="diMatch") {
+        const int cy=b.getHeight()/2;
+        g.setColour(coal);
+        g.fillRoundedRectangle(10.f,cy-7.f,27.f,14.f,7.f);
+        g.setColour(active ? accent : muted);
+        g.fillEllipse(active ? 24.f:12.f,cy-5.f,10.f,10.f);
+        g.setColour(active ? paper : muted);
+        g.setFont(type(13.4f,.022f));
+        g.drawFittedText("BLACKSTAR DI MATCH",42,0,b.getWidth()-80,b.getHeight(),
+                         Justification::centred,1,.85f);
+        label(g,active ? "ON":"OFF",b.getWidth()-38,0,33,b.getHeight(),
+              active ? accent : muted,13.f,Justification::centred,.012f,true);
     } else if (b.getComponentID()=="reset") {
         g.setColour(muted);
         Path p; p.addCentredArc(22,21,6,6,0,-1.2f,4.4f,true);g.strokePath(p,PathStrokeType(1.7f));
@@ -160,10 +172,16 @@ Panel::Panel(RottingAmp& p) : AudioProcessorEditor(p), processor(p),
     cabinetButton.setTooltip("Switch the DL 212 and both SM57 paths on or off. Use OFF for an external IR.");
     cabinetLink=std::make_unique<RottingAmp::State::ButtonAttachment>(p.state,"cab",cabinetButton);
     cabinetButton.onClick=[this] { syncModel(); };
+    addChildComponent(matchButton);
+    matchButton.setComponentID("diMatch");
+    matchButton.setButtonText("Blackstar DI Match");
+    matchButton.setClickingTogglesState(true);
+    matchButton.setTooltip("Use the DI from the Blackstar take with EVH 5150. Leave OFF for the original 5150 DI.");
+    matchLink=std::make_unique<RottingAmp::State::ButtonAttachment>(p.state,"diMatch",matchButton);
     addAndMakeVisible(recallButton);
     recallButton.setComponentID("reset");
     recallButton.setButtonText("Session");
-    recallButton.setTooltip("Restore session levels and tone, switch cabinet on and keep the current amplifier.");
+    recallButton.setTooltip("Restore session levels and tone, switch cabinet on, disable DI Match and keep the current amplifier.");
     recallButton.onClick=[this] {processor.recall(); syncModel();};
     const char* hints[] {"DI trim before the distortion stages","Distortion drive. 5.0 restores the session tone.",
         "Low shelf at 180 Hz",
@@ -192,6 +210,7 @@ void Panel::resized() {
     for (int i=0;i<3;++i) selectors[i].setBounds(340+142*i,29,138,44);
     cabinetButton.setBounds(790,29,110,44);
     recallButton.setBounds(907,29,105,44);
+    matchButton.setBounds(254,113,234,32);
     for (int i=0; i<knobs; ++i) dials[i].setBounds(centers[i]-46,194,92,98);
     for (int i=micOn; i<=micOff; ++i) dials[i].setBounds(centers[i]-43,173,86,195);
 }
@@ -200,6 +219,7 @@ void Panel::syncModel() {
     active = processor.model();
     cabinet = processor.cabinetEnabled();
     for (int i=0; i<3; ++i) selectors[i].setToggleState(i==active,dontSendNotification);
+    matchButton.setVisible(active==0);
     dials[micOn].setEnabled(cabinet);
     dials[micOff].setEnabled(cabinet && active!=2);
     dials[micOn].setVisible(cabinet);

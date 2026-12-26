@@ -21,7 +21,8 @@ int main(int argc,char** argv) {
     try {
         ScopedJuceInitialiser_GUI gui;
         RottingAmp p;
-        require(p.getParameters().size()==12 && p.cabinetEnabled(),"Cabinet must default to ON");
+        require(p.getParameters().size()==13 && p.cabinetEnabled(),"Cabinet must default to ON");
+        require(p.state.getParameter("diMatch")->getParameterIndex()==12 && !p.diMatchEnabled(),"DI Match default or index");
         auto gain=[&]() { return p.state.getRawParameterValue("gain")->load(); };
         require(p.state.getParameter("gain")->getParameterIndex()==11 && gain()==5.f,"Gain default or index");
         require(p.state.getParameter("cab")->getParameterIndex()==10,"Cabinet must be appended");
@@ -34,6 +35,7 @@ int main(int argc,char** argv) {
                 if (j%10==0) p.select((j/10)%3);
                 set(p,"cab",float((j/6)%2));
                 set(p,"gain",float((j*7)%11));
+                set(p,"diMatch",float((j/3)%2));
                 for (int k=1; k<=5; ++k)
                     set(p,RottingAmp::ids[k],(j%3-1)*9.f);
                 data.clear(); data.setSample(0,j%128,.12f);
@@ -57,19 +59,21 @@ int main(int argc,char** argv) {
         auto legacy=p.state.copyState();
         legacy.removeChild(legacy.getChildWithProperty("id","cab"),nullptr);
         legacy.removeChild(legacy.getChildWithProperty("id","gain"),nullptr);
+        legacy.removeChild(legacy.getChildWithProperty("id","diMatch"),nullptr);
         MemoryBlock oldState;
         AudioProcessor::copyXmlToBinary(*legacy.createXml(),oldState);
         set(p,"cab",0.f);
         set(p,"gain",8.5f);
+        set(p,"diMatch",1.f);
         MemoryBlock directState;
         p.getStateInformation(directState);
         p.setStateInformation(oldState.getData(),int(oldState.getSize()));
-        require(p.cabinetEnabled() && p.model()==1 && gain()==5.f,"Old session was not recalled");
+        require(p.cabinetEnabled() && p.model()==1 && gain()==5.f && !p.diMatchEnabled(),"Old session was not recalled");
         p.setStateInformation(directState.getData(),int(directState.getSize()));
-        require(!p.cabinetEnabled() && gain()==8.5f,"Cabinet or gain was not restored");
+        require(!p.cabinetEnabled() && gain()==8.5f && p.diMatchEnabled(),"Cabinet, gain or DI Match was not restored");
         require(std::abs(p.state.getRawParameterValue("on")->load()+11.3f)<.05f,"Lost mic level");
         p.recall();
-        require(p.model()==1 && p.cabinetEnabled() && gain()==5.f,"Session should restore cab and gain but keep amp");
+        require(p.model()==1 && p.cabinetEnabled() && gain()==5.f && !p.diMatchEnabled(),"Session should restore defaults but keep amp");
         for (int i=0; i<9; ++i)
             require(std::abs(p.state.getRawParameterValue(RottingAmp::ids[i])->load())<.001f,"Wrong neutral");
         std::unique_ptr<AudioProcessorEditor> editor(p.createEditor());
@@ -80,8 +84,22 @@ int main(int argc,char** argv) {
         knob->setValue(7.5,sendNotificationSync);
         require(gain()==7.5f && p.state.getRawParameterValue("input")->load()==0.f,"Gain vs DI trim");
         p.recall();
+        auto* match=dynamic_cast<Button*>(panel->findChildWithID("diMatch"));
+        require(match && !match->isVisible(),"DI Match should be hidden for Blackstar");
+        p.select(0); panel->syncModel();
+        require(match->isVisible() && !match->getToggleState(),"Missing 5150 DI Match");
+        match->setToggleState(true,sendNotificationSync);
+        require(p.diMatchEnabled() && p.model()==0 && gain()==5.f,"Match changed amp or gain");
+        if (argc>1) snapshot(*panel,File::getCurrentWorkingDirectory().getChildFile(argv[1]),6);
+        p.select(2); panel->syncModel();
+        require(!match->isVisible() && p.diMatchEnabled(),"Match must remain saved on other amps");
+        p.select(0); panel->syncModel();
+        require(match->isVisible() && match->getToggleState(),"Match lost on EVH return");
+        p.recall();
+        require(!match->getToggleState(),"Session did not clear Match");
         for (int i=0;i<3;++i) {
             p.select(i); panel->syncModel();
+            require(match->isVisible()==(i==0),"DI Match visible on wrong model");
             auto* slider=panel->findChildWithID("off");
             auto* on=panel->findChildWithID("on");
             auto* cab=dynamic_cast<Button*>(panel->findChildWithID("cab"));
@@ -93,6 +111,7 @@ int main(int argc,char** argv) {
             cab->setToggleState(false,sendNotificationSync);
             panel->syncModel();
             require(!p.cabinetEnabled() && !on->isVisible() && !slider->isVisible(),"Cab button routing");
+            require(match->isVisible()==(i==0),"CAB changed DI Match visibility");
             if (argc>1) snapshot(*panel,File::getCurrentWorkingDirectory().getChildFile(argv[1]),3+i);
             p.select((i+1)%3); panel->syncModel();
             require(gain()==7.5f && knob->isVisible(),"Gain changed with amp or cabinet");

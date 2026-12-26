@@ -31,6 +31,7 @@ RottingAmp::State::ParameterLayout RottingAmp::layout() {
         NormalisableRange<float>(0.f,10.f,.1f),5.f,AudioParameterFloatAttributes()
             .withStringFromValueFunction([](float v,int) { return String(v,1); })
             .withValueFromStringFunction([](String v) { return v.replaceCharacter(',','.').getFloatValue(); })));
+    result.add(std::make_unique<AudioParameterBool>(ParameterID{"diMatch",4},"Blackstar DI Match",false));
     return result;
 }
 
@@ -61,6 +62,7 @@ void RottingAmp::processBlock(juce::AudioBuffer<float>& block, juce::MidiBuffer&
     s.on=raw[7]->load(); s.off=raw[8]->load();
     s.cabinet=cabinetEnabled();
     s.gain=raw[11]->load();
+    s.diMatch=diMatchEnabled();
     for (size_t i=0; i<5; ++i) s.eq[i] = raw[i+1]->load();
     const auto meters = engine.process(block.getArrayOfWritePointers(),block.getNumChannels(),
                                        block.getNumSamples(),s);
@@ -97,6 +99,8 @@ void RottingAmp::setStateInformation(const void* data,int bytes) {
         incoming.appendChild(juce::ValueTree("PARAM", {{"id","cab"},{"value",1.f}}), nullptr);
     if (!incoming.getChildWithProperty("id","gain").isValid())
         incoming.appendChild(juce::ValueTree("PARAM", {{"id","gain"},{"value",5.f}}), nullptr);
+    if (!incoming.getChildWithProperty("id","diMatch").isValid())
+        incoming.appendChild(juce::ValueTree("PARAM", {{"id","diMatch"},{"value",0.f}}), nullptr);
     state.replaceState(incoming);
 }
 juce::AudioProcessorEditor* RottingAmp::createEditor() { return new Panel(*this); }

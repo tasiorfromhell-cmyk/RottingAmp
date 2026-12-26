@@ -16,7 +16,7 @@ int main(int argc, char** argv) {
     try {
         rot::Engine engine;
         rot::Settings s;
-        if (argc >= 7 && argc <= 9) {
+        if (argc >= 7 && argc <= 10) {
             // Render an existing 32-bit mono PCM stream. Format is little-endian float.
             std::ifstream src(argv[1], std::ios::binary);
             std::ofstream dst(argv[2], std::ios::binary);
@@ -24,7 +24,8 @@ int main(int argc, char** argv) {
             s.amp = std::stoi(argv[3]);
             s.on = std::stof(argv[4]); s.off = std::stof(argv[5]);
             if (argc>=8) s.cabinet=std::stoi(argv[7])!=0;
-            if (argc==9) s.gain=std::stof(argv[8]);
+            if (argc>=9) s.gain=std::stof(argv[8]);
+            if (argc>=10) s.diMatch=std::stoi(argv[9])!=0;
             auto rate = std::stod(argv[6]);
             auto latency = engine.prepare(rate);
             auto t = std::chrono::steady_clock::now();
@@ -79,6 +80,22 @@ int main(int argc, char** argv) {
                 s.eq[2]=6.f;
                 check(pre!=render(128,0,0,false),"EQ disabled by cabinet bypass");
                 s.eq[2]=0.f;
+                s.diMatch=true;
+                auto matched=render(128,0,0);
+                check(matched==render(23,0,0),"DI Match depends on block length");
+                check((matched!=c)==(s.amp==0),"Match should affect only EVH");
+                auto directMatch=render(512,0,0,false);
+                check((directMatch!=pre)==(s.amp==0),"Pre-cab Match routing");
+                check(directMatch==render(19,-60,-60,false),"DI Match direct output affected by faders");
+                if (s.amp==0) {
+                    auto left=render(71,0,-60), right=render(63,-60,0);
+                    for (size_t j=0; j<matched.size(); ++j)
+                        check(std::abs(matched[j]-left[j]-right[j])<.00001f,"Matched mic sum mismatch");
+                    s.gain=7.5f;
+                    check(matched!=render(67,0,0),"Gain inactive with Match");
+                    s.gain=5.f;
+                }
+                s.diMatch=false;
                 for (bool cab : {false,true}) {
                     s.gain=0.f;
                     auto low=render(128,0,0,cab);
@@ -97,6 +114,29 @@ int main(int argc, char** argv) {
                     check(ab*ab < .999999*aa*bb,"Gain is a simple volume control");
                 }
                 if (rate==44100.) {
+                    if (s.amp==0) {
+                        auto toggle=[&](bool enabled,int block) {
+                            engine.reset(); s.cabinet=true; s.on=s.off=0.f;
+                            std::vector<float> out(22000);
+                            for (int j=0;j<int(out.size());++j)
+                                out[j]=.12f*std::sin(.051f*j)+.04f*std::sin(.318f*j);
+                            for (int start : {0,5000,13000}) {
+                                s.diMatch=enabled && start==5000;
+                                int end=start==0 ? 5000 : start==5000 ? 13000 : int(out.size());
+                                for (int j=start;j<end;j+=block) {
+                                    auto* ptr=out.data()+j;
+                                    engine.process(&ptr,1,std::min(block,end-j),s);
+                                }
+                            }
+                            return out;
+                        };
+                        auto base=toggle(false,511), changed=toggle(true,511);
+                        check(changed==toggle(true,31),"Match transition depends on block length");
+                        check(changed!=base && std::equal(base.begin(),base.begin()+5000,changed.begin()),
+                              "Match toggle did not respect automation time");
+                        check(std::equal(base.begin()+19000,base.end(),changed.begin()+19000),
+                              "Match did not settle back to the original signal");
+                    }
                     // Switch during a sustained test step. Compare both ends of each ramp
                     // to independent always-on and always-off paths, including their histories.
                     auto stepped=[&](int mode) {

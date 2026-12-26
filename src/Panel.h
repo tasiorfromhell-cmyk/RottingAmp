@@ -25,8 +25,8 @@ private:
     juce::Image surface;
     juce::Slider dials[10];
     std::unique_ptr<RottingAmp::State::SliderAttachment> links[10];
-    juce::TextButton selectors[3], recallButton, cabinetButton;
-    std::unique_ptr<RottingAmp::State::ButtonAttachment> cabinetLink;
+    juce::TextButton selectors[3], recallButton, cabinetButton, matchButton;
+    std::unique_ptr<RottingAmp::State::ButtonAttachment> cabinetLink, matchLink;
     juce::TooltipWindow help { this, 700 };
     int active = -1;
     bool cabinet = true;

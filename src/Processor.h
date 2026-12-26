@@ -6,7 +6,7 @@ class RottingAmp final : public juce::AudioProcessor {
 public:
     using State = juce::AudioProcessorValueTreeState;
     inline static constexpr const char* ids[] = {
-        "input","low","mid","hi","presence","resonance","output","on","off","amp","cab","gain"
+        "input","low","mid","hi","presence","resonance","output","on","off","amp","cab","gain","diMatch"
     };
     RottingAmp();
     const juce::String getName() const override { return "RottingAmp"; }
@@ -31,6 +31,7 @@ public:
     void setStateInformation(const void*, int) override;
     int model() const noexcept { return juce::jlimit(0,2,juce::roundToInt(raw[9]->load())); }
     bool cabinetEnabled() const noexcept { return raw[10]->load() >= .5f; }
+    bool diMatchEnabled() const noexcept { return raw[12]->load() >= .5f; }
     void select(int);
     void recall();
     State state;
